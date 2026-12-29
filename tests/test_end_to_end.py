@@ -196,8 +196,17 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(d.tmux("s", "list-windows", "-t", "main"), "")
 
     def focus_sidebar(self):
-        self.d.type("\x1bs")
-        self.d.wait(lambda: self.d.tmux("ui", "display", "-p", "-t", "deck:0.0", "#{pane_active}").strip() == "1", "focus")
+        def focused():
+            return self.d.tmux("ui", "display", "-p", "-t", "deck:0.0", "#{pane_active}").strip() == "1"
+
+        def settled():
+            # Switching sessions also selects the main pane, which can happen late and take the focus back.
+            if not focused():
+                self.d.type("\x1bs")
+                time.sleep(1)
+            return focused()
+
+        self.d.wait(settled, "focus")
 
     def test_making_it_yours(self):
         d = self.d
