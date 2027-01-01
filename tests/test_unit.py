@@ -14,7 +14,7 @@ import unittest
 from unittest import mock
 
 from deckrail import claude, cli, sidebar, terminals, tmux, wincurses, windows
-from deckrail.settings import Settings
+from deckrail.settings import PERMISSIONS, Settings
 
 
 class Text(unittest.TestCase):
@@ -45,6 +45,109 @@ class Text(unittest.TestCase):
 
     def test_fit_drops_control_characters(self):
         self.assertEqual(sidebar.fit("a\x1b[b\n", 4), "a[b ")
+
+
+class NewSessionOptions(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.path = d.name + "/config.json"
+        self.deck = sidebar.Deck(mock.Mock(), Settings(self.path))
+        self.deck.open_window = mock.Mock()
+        env = mock.patch.dict(os.environ, DECKRAIL_CLAUDE="/bin/claude")
+        env.start()
+        self.addCleanup(env.stop)
+
+    def press(self, *keys):
+        """Press keys, then return the arguments Claude was started with, or None."""
+        self.deck.open_window.reset_mock()
+        for key in keys:
+            self.deck.key(key)
+        calls = self.deck.open_window.call_args_list
+        self.assertLessEqual(len(calls), 1)
+        return calls[0] if calls else None
+
+    def started(self, *args):
+        return mock.call(tmux.program("/bin/claude", *args), cwd=None)
+
+    def lines(self, height=24, width=30):
+        self.deck.scr = mock.Mock()
+        self.deck.scr.getmaxyx.return_value = (height, width)
+        with mock.patch.object(self.deck, "c", side_effect=lambda n: n << 8):
+            self.deck.draw()
+        return {c.args[0]: (c.args[2].strip(), c.args[3]) for c in self.deck.scr.addstr.call_args_list}
+
+    def test_enter_right_away_is_the_same_as_n(self):
+        for mode in PERMISSIONS:
+            self.deck.settings["permissions"] = mode
+            self.assertEqual(self.press("N", "\n"), self.press("n"), mode)
+            self.assertIsNone(self.deck.options)
+
+    def test_every_choice_passes_its_option(self):
+        modes = [["--permission-mode", mode] if mode else [] for mode, _, _ in PERMISSIONS.values()]
+        for m, model in enumerate(["", "opus", "sonnet", "haiku", "fable"]):
+            for p, mode in enumerate(modes):
+                keys = ["N"] + ["l"] * m + ["j"] + [" "] * p + ["\n"]
+                self.assertEqual(self.press(*keys), self.started(*(["--model", model] if model else []) + mode))
+
+    def test_default_permissions_override_the_saved_ones(self):
+        self.deck.settings["permissions"] = "never-ask"
+        self.assertEqual(self.press("N", "j", "l", "\n"), self.started())
+
+    def test_saved_settings_do_not_change(self):
+        self.deck.settings["permissions"] = "edits"
+        with open(self.path, encoding="utf-8") as f:
+            before = f.read()
+        self.assertEqual(self.press("N", "l", "k", "l", "l", "\n"),
+                         self.started("--model", "opus", "--permission-mode", "bypassPermissions"))
+        with open(self.path, encoding="utf-8") as f:
+            self.assertEqual(f.read(), before)
+        self.assertEqual(self.press("n"), self.started("--permission-mode", "acceptEdits"))
+        self.deck.key("N")  # and the last choices are forgotten
+        self.assertEqual(self.deck.options, {"model": "default", "permissions": "edits"})
+
+    def test_escape_starts_nothing(self):
+        for key in ("\x1b", "q"):
+            with mock.patch.object(tmux, "detach") as detach, mock.patch.object(self.deck, "to_main") as focus:
+                self.assertIsNone(self.press("N", "l", "j", "l", key))
+                detach.assert_not_called()
+                focus.assert_not_called()
+            self.assertIsNone(self.deck.options)
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_other_keys_stay_on_the_screen(self):
+        self.assertIsNone(self.press("N", "1", "n", "x", "/", ","))
+        self.assertIsNotNone(self.deck.options)
+        self.assertFalse(self.deck.searching)
+        self.assertIsNone(self.deck.editing)
+        self.press("l", "?", "\x1b")  # help opens over it and comes back to it
+        self.assertEqual(self.deck.options["model"], "opus")
+        self.assertEqual(self.press("\x1bn"), self.started())  # Option+n is always a plain new session
+        self.assertIsNone(self.deck.options)
+
+    def test_never_ask_shows_the_same_warning_as_settings(self):
+        self.press("N", "j", "h")
+        here = next(v for v in self.lines().values() if "unchecked" in v[0])
+        self.press("\x1b")
+        self.deck.settings["permissions"] = "never-ask"
+        self.deck.key(",")
+        self.assertEqual(here, next(v for v in self.lines().values() if "unchecked" in v[0]))
+        self.assertEqual(here[1], 2 << 8)  # the alert color
+
+    def test_fits_a_narrow_and_short_sidebar(self):
+        self.press("N", "j", "h")
+        lines = self.lines(9, 24)
+        self.assertEqual([lines[y][0] for y in sorted(lines)],
+                         ["New session", "Model", "Claude's default", "Permissions", "‹ Never ask ›",
+                          "Runs anything, unch…", "↑↓ choose  ←→ change", "⏎ start  esc cancel"])
+
+    def test_clicking_a_row_changes_it(self):
+        self.press("N")
+        rows = {text: y for y, (text, _) in self.lines().items()}
+        click = (0, 0, rows["Permissions"], 0, sidebar.curses.BUTTON1_PRESSED)
+        with mock.patch.object(sidebar.curses, "getmouse", return_value=click, create=True):
+            self.assertIsNone(self.press(sidebar.curses.KEY_MOUSE))
+        self.assertEqual(self.press("\n"), self.started("--permission-mode", "acceptEdits"))
 
 
 class FolderCompletion(unittest.TestCase):
@@ -491,6 +594,7 @@ class Rows(unittest.TestCase):
         self.assertIn("u mark unread", "\n".join(lines))
         self.assertIn("c mark", "\n".join(lines))
         self.assertIn("d same", "\n".join(lines))
+        self.assertIn("N pick model", "\n".join(lines))
         self.assertIn("Alt+1-9 switch session" if tmux.WINDOWS else "⌥1-9 switch session", lines)
         self.assertIn("J/K move down/up", lines)
         self.assertIn("Esc or , or q  back", lines)

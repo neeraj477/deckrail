@@ -9,7 +9,7 @@ import unicodedata
 
 from deckrail import claude, terminals, tmux, windows
 from deckrail.claude import NEEDS_YOU, WORKING
-from deckrail.settings import PERMISSIONS, WIDTHS, Settings
+from deckrail.settings import MODELS, PERMISSIONS, WIDTHS, Settings
 
 if tmux.WINDOWS:
     from deckrail import wincurses as curses
@@ -40,7 +40,7 @@ HELP = [
     ]),
     ("Sidebar", [
         "↑/k ↓/j select  w next", "Enter    open/toggle", "Space toggle  b copy",
-        "1-9 switch session", "n new  d same  f pick", "r resume   s shell",
+        "1-9 switch  r resume", "n new  d same  f pick", "N pick model  s shell",
         "e rename   x close", "* star  u mark unread", "m section  c mark",
         "J/K move down/up", "Esc/Tab/→ to session", ", settings   / search",
         "q quit (keep sessions)",
@@ -57,6 +57,7 @@ SETTINGS = [("title", "Name"), ("theme", "Theme"), ("permissions", "New session 
             ("width", "Width"), ("hints", "Key hints"), ("branch", "Git branch")]
 if sys.platform in ("darwin", "linux", "win32"):
     SETTINGS.append(("notifications", "Desktop notifications"))
+OPTIONS = [("model", list(MODELS)), ("permissions", list(PERMISSIONS))]  # for one new session
 
 
 def notify(name, waiting):
@@ -175,6 +176,8 @@ class Deck:
         self.scr = scr
         self.settings = settings or Settings()
         self.editing = None     # row number on the settings screen, or None
+        self.options = None     # choices on the new session screen, or None
+        self.option_row = 0     # row number on that screen
         self.help_top = None    # first visible help row, or None when closed
         self.rows = []          # every session, in display order
         self.nav = []           # what the cursor moves over: section headers and visible rows
@@ -310,8 +313,8 @@ class Deck:
         self.cursor = win
         self.to_main()
 
-    def new(self, cwd=None):
-        self.open_window(claude.command(self.settings), cwd=cwd)
+    def new(self, cwd=None, **options):
+        self.open_window(claude.command(self.settings, **options), cwd=cwd)
 
     def branch(self, r):
         """Open a copy of a session's conversation; the original is left as it is."""
@@ -448,27 +451,63 @@ class Deck:
             self.editing = None
 
     def draw_settings(self):
+        rows = [(name, label, self.value(name)) for name, label in SETTINGS]
+        self.draw_choices("Settings", rows, self.editing, self.settings["permissions"], "setting", "esc done")
+
+    def draw_choices(self, title, rows, selected, permissions, kind, keys):
+        """A screen of (name, label, value) rows, with a note under the permissions."""
         h, w = self.scr.getmaxyx()
-        self.put(0, 0, fit(" Settings", w - 1), self.c(7) | curses.A_BOLD)
+        self.put(0, 0, fit(" " + title, w - 1), self.c(7) | curses.A_BOLD)
         y = 2
-        note = PERMISSIONS[self.settings["permissions"]][2]
-        # Reserve the bottom two rows for shortcuts. Only space out settings if they all fit.
-        needed = 2 * len(SETTINGS) + bool(note)
-        gap = 1 if needed + len(SETTINGS) - 1 <= h - y - 2 else 0
-        for n, (name, label) in enumerate(SETTINGS):
-            on = n == self.editing
+        note = PERMISSIONS[permissions][2]
+        # Reserve the bottom two rows for shortcuts. Only space out the rows if they all fit.
+        needed = 2 * len(rows) + bool(note)
+        gap = 1 if needed + len(rows) - 1 <= h - y - 2 else 0
+        for n, (name, label, value) in enumerate(rows):
+            on = n == selected
             self.put(y, 0, fit(" " + label, w - 1), self.c(1))
-            self.put(y + 1, 0, fit(" ‹ %s ›" % self.value(name) if on else "   " + self.value(name), w - 1),
+            self.put(y + 1, 0, fit(" ‹ %s ›" % value if on else "   " + value, w - 1),
                      self.c(5) | curses.A_BOLD if on else self.c(6))
-            self.hit[y] = self.hit[y + 1] = {"setting": n}
+            self.hit[y] = self.hit[y + 1] = {kind: n}
             y += 2
             if name == "permissions" and note:
-                risky = self.settings[name] == "never-ask"
+                risky = permissions == "never-ask"
                 self.put(y, 0, fit("   " + note, w - 1), self.c(2 if risky else 1))
                 y += 1
             y += gap
         self.put(h - 2, 0, fit(" ↑↓ choose  ←→ change", w - 1), self.c(1))
-        self.put(h - 1, 0, fit(" esc done", w - 1), self.c(1))
+        self.put(h - 1, 0, fit(" " + keys, w - 1), self.c(1))
+
+    # ---- new session screen -----------------------------------------------
+    def choose_options(self):
+        """Start from what n would use. The choices are kept apart from the saved settings."""
+        self.options = {"model": "default", "permissions": self.settings["permissions"]}
+        self.option_row = 0
+
+    def change_option(self, step):
+        name, names = OPTIONS[self.option_row]
+        self.options[name] = names[(names.index(self.options[name]) + step) % len(names)]
+
+    def options_key(self, c):
+        if c in (curses.KEY_DOWN, "j"):
+            self.option_row = (self.option_row + 1) % len(OPTIONS)
+        elif c in (curses.KEY_UP, "k"):
+            self.option_row = (self.option_row - 1) % len(OPTIONS)
+        elif c in (curses.KEY_RIGHT, "l", " "):
+            self.change_option(1)
+        elif c in (curses.KEY_LEFT, "h"):
+            self.change_option(-1)
+        elif c in ("\n", "\r", curses.KEY_ENTER):
+            options, self.options = self.options, None
+            self.new(**options)
+        elif c in ("\x1b", "q"):
+            self.options = None
+
+    def draw_options(self):
+        rows = [("model", "Model", MODELS[self.options["model"]]),
+                ("permissions", "Permissions", PERMISSIONS[self.options["permissions"]][1])]
+        self.draw_choices("New session", rows, self.option_row, self.options["permissions"],
+                          "option", "⏎ start  esc cancel")
 
     def resize(self):
         width = str(self.settings["width"])
@@ -595,7 +634,7 @@ class Deck:
             if self.search and self.current() and "header" in self.current():
                 self.cursor = next((r["key"] for r in self.nav if "header" not in r), self.cursor)
             return
-        if c == "/" and self.editing is None:
+        if c == "/" and self.editing is None and self.options is None:
             self.searching = True
             self.search = ""
             self.arrange()
@@ -606,6 +645,10 @@ class Deck:
             if target is None:
                 return self.settings_key(c)
             self.editing = None
+        if self.options is not None and c != curses.KEY_MOUSE:
+            if target is None:
+                return self.options_key(c)
+            self.options = None
         if target is not None:
             c = target
         if c in (curses.KEY_DOWN, "j") and self.nav:
@@ -646,6 +689,8 @@ class Deck:
             self.activate(self.rows[int(c) - 1])
         elif c == "n":
             self.new()
+        elif c == "N":
+            self.choose_options()
         elif c == "f":
             path = self.ask("Start in which folder? Tab", "~/", complete_folder)
             if path:
@@ -694,6 +739,9 @@ class Deck:
                 elif item and "setting" in item:
                     self.editing = item["setting"]
                     self.change(SETTINGS[self.editing][0], 1)
+                elif item and "option" in item:
+                    self.option_row = item["option"]
+                    self.change_option(1)
                 elif item and "header" in item:
                     self.toggle(item["header"])
                 elif item:
@@ -754,6 +802,9 @@ class Deck:
             return self.draw_help(h, w)
         if self.editing is not None:
             self.draw_settings()
+            return self.scr.refresh()
+        if self.options is not None:
+            self.draw_options()
             return self.scr.refresh()
         title = "/" + self.search if self.searching else self.settings["title"]
         self.put(0, 0, fit(" " + title, w - 1), self.c(7) | curses.A_BOLD)

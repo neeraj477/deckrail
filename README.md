@@ -75,6 +75,7 @@ In the sidebar:
 |---|---|
 | `↑` `↓` `Enter` | choose and open |
 | `n` / `f` | new session here / in another folder |
+| `N` | new session with a model and permissions you choose, just for that one |
 | `d` | new session in the selected session's folder |
 | `b` | branch: open a copy of the selected conversation, leaving the original running |
 | `r` | resume an earlier session |
@@ -108,6 +109,8 @@ Press `,` to change the name at the top, theme, width, key hints, Git branch dis
 | Accept edits | file edits don't ask |
 | Auto | Claude Code approves safe steps itself and stops risky ones |
 | Never ask | every permission check is skipped. Claude can run any command, including destructive ones |
+
+To choose for one session only, press `N`. It starts from your settings, so `N` then `Enter` is the same as `n`, and your settings stay as they are. You can also choose the model there. `Esc` starts nothing.
 
 Settings are saved in `~/.config/deckrail/config.json`. You can add your own themes there, using [256-color numbers](https://en.wikipedia.org/wiki/ANSI_escape_code#8-bit) (`-1` keeps your terminal's color), then run `deckrail reload`:
 
