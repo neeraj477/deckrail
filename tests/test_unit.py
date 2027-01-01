@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest import mock
 
-from deckrail import claude, cli, sidebar, terminals, tmux, wincurses, windows
+from deckrail import claude, cli, restore, sidebar, terminals, tmux, wincurses, windows
 from deckrail.settings import Settings
 
 
@@ -1723,6 +1723,73 @@ class Focus(unittest.TestCase):
         with mock.patch.object(terminals, "TERMINALS", [lambda tty: True]), \
              mock.patch.object(terminals, "external_sockets", side_effect=AssertionError):
             self.assertIs(terminals.focus("/dev/direct"), terminals.FocusResult.WINDOW_FOCUSED)
+
+
+class RestoreTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.cwd = directory.name
+        self.item = {"cwd": self.cwd, "name": "Example"}
+        patch = mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": self.cwd})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_private_atomic_snapshot(self):
+        self.assertTrue(restore.save({"abc": self.item}))
+        if os.name != "nt":
+            self.assertEqual(os.stat(restore.path()).st_mode & 0o777, 0o600)
+        with mock.patch("os.replace", side_effect=OSError):
+            self.assertFalse(restore.save({}))
+        self.assertEqual(restore.load(), {"abc": self.item})
+        with open(restore.path(), "w") as f:
+            f.write("{")
+        self.assertEqual(restore.load(), {})
+
+    @mock.patch("deckrail.restore.claude.live_sessions", return_value={})
+    @mock.patch("deckrail.restore.tmux")
+    def test_only_resume_selected_when_server_is_gone(self, server, live):
+        restore.save({"abc": self.item, "def": self.item, "gone": dict(self.item, cwd=self.cwd + "/missing")})
+        server.sessions.return_value.returncode = 0
+        with mock.patch("builtins.input", side_effect=["", "y"]) as ask:
+            restore.offer()
+            ask.assert_not_called()
+            server.sessions.side_effect = [mock.Mock(returncode=1), mock.Mock(returncode=0), mock.Mock(returncode=0)]
+            with mock.patch.object(claude, "command", return_value=["fake"]) as command:
+                restore.offer()
+                self.assertEqual(ask.call_count, 2)
+                command.assert_called_once_with(mock.ANY, "--resume", "def")
+
+    @mock.patch("deckrail.restore.tmux")
+    @mock.patch("deckrail.restore.claude.live_sessions")
+    def test_skip_live_and_accept_remaining(self, live, server):
+        restore.save({key: self.item for key in ["open", "one", "two"]})
+        live.return_value = {1: {"sessionId": "open"}}
+        server.sessions.side_effect = [mock.Mock(returncode=i) for i in (1, 0, 0, 0)]
+        with mock.patch("builtins.input", return_value="a") as ask, mock.patch.object(
+                claude, "command", return_value=["fake"]) as command:
+            restore.offer()
+            ask.assert_called_once()
+            self.assertIn("Example", ask.call_args.args[0])
+            self.assertEqual([call.args[-1] for call in command.call_args_list], ["one", "two"])
+
+    @mock.patch("deckrail.cli.tmux")
+    def test_stop_clears_snapshot(self, server):
+        restore.save({"abc": self.item})
+        self.assertEqual(cli.stop(True), 0)
+        self.assertEqual(restore.load(), {})
+
+    def test_close_removes_last_session(self):
+        deck = sidebar.Deck(mock.Mock())
+        deck.remembered = {"@1": ("abc", self.item)}
+        restore.save({"abc": self.item})
+        row = dict(win="@1", status="idle", key="@1")
+        deck.current = mock.Mock(return_value=row)
+        with mock.patch.object(deck, "ask", return_value="y"), mock.patch.object(tmux, "sessions") as run:
+            run.return_value.returncode = 0
+            deck.key("x")
+        self.assertEqual(restore.load(), {})
+
 
 
 if __name__ == "__main__":

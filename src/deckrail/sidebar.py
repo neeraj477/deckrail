@@ -7,7 +7,7 @@ import threading
 import time
 import unicodedata
 
-from deckrail import claude, terminals, tmux, windows
+from deckrail import claude, restore, terminals, tmux, windows
 from deckrail.claude import NEEDS_YOU, WORKING
 from deckrail.settings import PERMISSIONS, WIDTHS, Settings
 
@@ -186,6 +186,7 @@ class Deck:
         self.last = {}          # key -> previous status
         self.waiting_since = {} # key -> monotonic time when its current attention status began
         self.branch_cache = {}  # cwd -> (time, branch)
+        self.remembered = {}
         self.procs = claude.Processes()
         self.msg, self.msg_until = "", 0
         self.active = None
@@ -201,6 +202,7 @@ class Deck:
     def refresh(self):
         attached, extra = claude.discover(self.procs)
         rows = []
+        snapshot = {}
         for w in attached:
             s = w["session"]
             row = dict(
@@ -209,9 +211,17 @@ class Deck:
                 name=w["name"], mark=w["mark"],
                 status="exited" if w["dead"] else (s or {}).get("status", ""), active=w["active"],
                 cwd=(s or {}).get("cwd"), sid=(s or {}).get("sessionId"))
+            win = w["win"]
+            if not w["dead"] and not w["job"] and w["kind"] != "shell":
+                if s and s.get("sessionId") and s.get("cwd"):
+                    snapshot[win] = (s["sessionId"], {"cwd": s["cwd"], "name": w["name"]})
+                elif win in self.remembered:
+                    snapshot[win] = self.remembered[win]
             if self.settings["branch"] and s:
                 row["branch"] = self.git_branch(s.get("cwd"))
             rows.append(row)
+        if rows and snapshot != self.remembered and restore.save(dict(snapshot.values())):
+            self.remembered = snapshot
         for e in extra:
             s = e["session"]
             row = dict(key="p%d" % s["pid"], win=None, name=e["name"], mark="",
@@ -677,7 +687,10 @@ class Deck:
                 return self.say("Close it in its window")
             busy = "It's still working. " if r["status"] in WORKING else ""
             if (self.ask(busy + "Close? y/n") or "").lower().startswith("y"):
-                tmux.sessions("kill-window", "-t", r["win"])
+                if not tmux.sessions("kill-window", "-t", r["win"]).returncode:
+                    remembered = self.remembered
+                    if remembered.pop(r["win"], None):
+                        restore.save(dict(remembered.values()))
         elif c == "q":
             tmux.detach()
         elif c in ("\x1b", "\t", curses.KEY_RIGHT):
