@@ -141,10 +141,20 @@ deckrail runs two private tmux servers: one owns your sessions, the other draws 
 
 Status comes from the files Claude Code keeps in `~/.claude/sessions`. deckrail only reads them, and sends nothing over the network. That format is undocumented, so a Claude Code update could break the status marks. If that happens, please open an issue.
 
-In **Other windows**, Enter focuses a session in macOS Terminal or Konsole.
+In **Other windows**, Enter focuses a session in macOS Terminal, Konsole, or kitty.
 Konsole tab selection needs `busctl`. Raising the Konsole window also needs
 X11 and `xdotool`. On Wayland, deckrail can select the tab and asks you to
 switch to the window.
+
+On Linux, set `allow_remote_control socket-only` in `kitty.conf` and start
+kitty with a private socket (for example,
+`kitty --listen-on unix:"$XDG_RUNTIME_DIR/kitty-{kitty_pid}"`). Keep this
+socket private because it grants control of the terminal.
+
+deckrail reads `KITTY_LISTEN_ON` when the layout starts. If you change it,
+run `deckrail reload` from inside kitty. If the variable is unset, deckrail
+skips kitty. It matches sessions by the shell process's tty under `/proc`.
+
 On Unix, sessions inside an already-running tmux server can also be selected if that server has an attached client in a supported terminal. Deckrail looks in tmux's normal socket directory (including named sockets) and at the inherited tmux socket; it never starts another server or attaches to a detached session.
 
 [Adding your terminal](CONTRIBUTING.md#adding-a-terminal) is a good first contribution.

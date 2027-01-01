@@ -1572,6 +1572,26 @@ class Focus(unittest.TestCase):
 
 
 
+    @mock.patch.dict(os.environ)
+    @mock.patch.object(terminals, "run")
+    def test_kitty_skips_commands_without_socket(self, run):
+        os.environ.pop("KITTY_LISTEN_ON", None)
+        self.assertIs(terminals.kitty("/dev/pts/2"), terminals.FocusResult.NOT_FOUND)
+        run.assert_not_called()
+
+    @mock.patch.dict(terminals.os.environ, {"KITTY_LISTEN_ON": "unix:/tmp/test-kitty"})
+    @mock.patch.object(terminals, "_process_tty", side_effect={42: "/dev/pts/2"}.get)
+    @mock.patch.object(terminals, "run")
+    def test_kitty_focus(self, run, process_tty):
+        run.return_value.returncode = 0
+        run.return_value.stdout = '[{"tabs":[{"windows":[{"id":1,"pid":41},{"id":2,"pid":42}]}]}]'
+        self.assertIs(terminals.kitty("/dev/pts/2"), terminals.FocusResult.WINDOW_FOCUSED)
+        run.assert_called_with("kitty", "@", "--to", "unix:/tmp/test-kitty",
+                               "focus-window", "--match", "id:2")
+        self.assertIs(terminals.kitty("/dev/pts/3"), terminals.FocusResult.NOT_FOUND)
+        run.return_value.returncode = 1
+        self.assertIs(terminals.kitty("/dev/pts/2"), terminals.FocusResult.NOT_FOUND)
+
     def konsole_run(self, *args):
         from subprocess import CompletedProcess
 
