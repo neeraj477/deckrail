@@ -6,10 +6,20 @@ TERMINALS. It must return False, without launching anything, when its terminal
 isn't running.
 """
 import os
+import re
+import shlex
 import stat
 import sys
+import time
+from enum import Enum
 
 from deckrail.tmux import SOCKET, WINDOWS, run
+
+
+class FocusResult(Enum):
+    NOT_FOUND = 0
+    TAB_SELECTED = 1
+    WINDOW_FOCUSED = 2
 
 APPLE_TERMINAL = '''on run argv
 if application "Terminal" is not running then return "no"
@@ -33,11 +43,102 @@ def apple_terminal(tty):
     return sys.platform == "darwin" and run("osascript", "-e", APPLE_TERMINAL, tty).stdout.strip() == "ok"
 
 
-TERMINALS = [apple_terminal]
+def _bus(*args):
+    return run("busctl", "--user", "--auto-start=no", "--timeout=1s", *args)
+
+
+def _konsole_call(service, path, method, *args):
+    interface = "Session" if path.startswith("/Sessions/") else "Window"
+    reply = _bus("call", service, path, "org.kde.konsole." + interface, method, *args)
+    if reply.returncode != 0:
+        return None
+    try:
+        return shlex.split(reply.stdout)
+    except ValueError:
+        return None
+
+
+def _int_reply(reply):
+    if reply and len(reply) == 2 and reply[0] == "i" and reply[1].isdigit():
+        return int(reply[1])
+    return None
+
+
+def _process_tty(pid):
+    try:
+        return os.readlink("/proc/%d/fd/0" % pid)
+    except OSError:
+        return None
+
+
+def _raise_konsole_window(service, window, session):
+    # The original Window ID is unusable on native Wayland or after moving
+    # the session to a different window.
+    if os.environ.get("WAYLAND_DISPLAY") or os.environ.get("XDG_SESSION_TYPE") == "wayland":
+        return False
+    env = _konsole_call(service, session, "environment")
+    if not env or env[0] != "as" or "KONSOLE_DBUS_WINDOW=" + window not in env[2:]:
+        return False
+    ids = [v.partition("=")[2] for v in env[2:] if v.startswith("WINDOWID=")]
+    if len(ids) != 1 or not re.fullmatch(r"[1-9][0-9]*", ids[0]):
+        return False
+    if run("xdotool", "windowactivate", ids[0]).returncode:
+        return False
+    for _ in range(5):
+        active = run("xdotool", "getactivewindow")
+        if active.returncode == 0 and active.stdout.strip() == ids[0]:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def konsole(tty):
+    if not sys.platform.startswith("linux"):
+        return FocusResult.NOT_FOUND
+    services = _bus("list", "--acquired", "--no-legend")
+    if services.returncode:
+        return FocusResult.NOT_FOUND
+    for line in services.stdout.splitlines():
+        fields = line.split()
+        if not fields or not re.fullmatch(r"org\.kde\.konsole(?:-\d+)?", fields[0]):
+            continue
+        service = fields[0]
+        tree = _bus("tree", "--list", service)
+        if tree.returncode:
+            continue
+        paths = tree.stdout.split()
+        for session in (p for p in paths if re.fullmatch(r"/Sessions/\d+", p)):
+            pid = _int_reply(_konsole_call(service, session, "processId"))
+            if not pid or _process_tty(pid) != tty:
+                continue
+            number = session.rsplit("/", 1)[1]
+            for window in (p for p in paths if re.fullmatch(r"/Windows/\d+", p)):
+                sessions = _konsole_call(service, window, "sessionList")
+                if not sessions or sessions[0] != "as" or number not in sessions[2:]:
+                    continue
+                # Older Konsole versions only update the current session
+                # when its window can receive focus.
+                raised = _raise_konsole_window(service, window, session)
+                result = _konsole_call(service, window, "setCurrentSession", "i", number)
+                if result is None or _int_reply(_konsole_call(service, window, "currentSession")) != int(number):
+                    continue
+                if raised:
+                    return FocusResult.WINDOW_FOCUSED
+                return FocusResult.TAB_SELECTED
+    return FocusResult.NOT_FOUND
+
+
+TERMINALS = [apple_terminal, konsole]
 
 
 def focus_terminal(tty):
-    return any(f(tty) for f in TERMINALS)
+    for terminal in TERMINALS:
+        result = terminal(tty)
+        if result is True or result is FocusResult.WINDOW_FOCUSED:
+            return FocusResult.WINDOW_FOCUSED
+        if result is FocusResult.TAB_SELECTED:
+            return result
+    return FocusResult.NOT_FOUND
 
 
 def external_sockets():
@@ -90,10 +191,15 @@ def focus_tmux(tty):
                 continue
             if run(*command, "select-pane", "-t", pane).returncode:
                 continue
-            if any(focus_terminal(client) for client in attached):
-                return True
-    return False
+            for client in attached:
+                result = focus_terminal(client)
+                if result is not FocusResult.NOT_FOUND:
+                    return result
+    return FocusResult.NOT_FOUND
 
 
 def focus(tty):
-    return focus_terminal(tty) or focus_tmux(tty)
+    result = focus_terminal(tty)
+    if result is FocusResult.NOT_FOUND:
+        return focus_tmux(tty)
+    return result
