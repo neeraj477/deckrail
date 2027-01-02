@@ -167,6 +167,12 @@ On Unix, sessions inside an already-running tmux server can also be selected if 
 
 [Adding your terminal](CONTRIBUTING.md#adding-a-terminal) is a good first contribution.
 
+## Contributors
+
+Much of deckrail was built by [20 people](https://github.com/neuropathogens/deckrail/graphs/contributors) who picked a feature and sent it in: restoring sessions after a restart, search, branching a conversation, Windows notifications, iTerm2, kitty and Konsole support, and more. [Pick one yourself](https://github.com/neuropathogens/deckrail/issues/16). First-time contributors are welcome.
+
+If deckrail is useful to you, a star helps other people find it.
+
 ## License
 
 MIT. This is an independent project, not made or endorsed by Anthropic.
