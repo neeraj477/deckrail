@@ -330,6 +330,12 @@ class EndToEnd(unittest.TestCase):
             d.wait(lambda: "Cancelled" in d.sidebar(), "the cancelled wait")
             d.type("i")
             d.wait(lambda: "Esc cancels" in d.sidebar(), "the request again")
+            d.type("\x1bs")
+            d.wait(lambda: "You left the" in d.sidebar(), "the wait to stop on leaving the sidebar")
+            self.focus_sidebar()
+            d.type("jj")                     # the cursor went back to the open session
+            d.type("i")
+            d.wait(lambda: "Esc cancels" in d.sidebar(), "the last request")
             self.assertEqual((len(windows()), other()), (1, True))
             d.tmux("other", "kill-server")   # the user closes it
         else:

@@ -527,6 +527,17 @@ class BringingInOnWindows(BringingIn):
             self.poll()
             self.deck.cursor = "p%d" % self.PID
 
+    def test_leaving_the_sidebar_stops_the_wait(self):
+        self.deck.focused = False  # the last poll can be older than the key
+        self.deck.key("i")
+        self.poll()
+        self.assertTrue(self.deck.waiting())
+        self.deck.focused = False  # the next one saw the focus go to a session
+        self.assert_left_alone("You left the sidebar, so deckrail stopped waiting")
+        self.live.clear()
+        self.poll()
+        self.assertEqual(self.opened, [])
+
     def test_another_conversation_in_that_window_stops_the_wait(self):
         self.deck.key("i")
         self.live[self.PID]["sessionId"] = "def-2"

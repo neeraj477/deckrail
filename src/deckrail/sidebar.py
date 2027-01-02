@@ -537,6 +537,7 @@ class Deck:
                 return self.say(problem)
             if not claude.end(s):
                 return self.say("Can't end it, so it stays there")
+        self.focused = True  # the key came from here; the next poll tells when that changes
         self.bringing = {"session": s, "name": r["name"],
                          "until": time.monotonic() + (CLOSE_TIMEOUT if tmux.WINDOWS else END_TIMEOUT)}
 
@@ -603,6 +604,8 @@ class Deck:
                 self.stop_bringing("It hasn't ended, so it stays there", "If it ends later")
         elif tmux.WINDOWS and (self.look(s["pid"]) or s).get("sessionId") != s["sessionId"]:
             self.stop_bringing("There's another conversation in that window now", back="")
+        elif tmux.WINDOWS and not self.focused:  # Esc can't reach the sidebar from there
+            self.stop_bringing("You left the sidebar, so deckrail stopped waiting", back="")
 
     def option(self, r, name, value):
         """Set or, with an empty value, clear a tmux option that stays with the session."""
