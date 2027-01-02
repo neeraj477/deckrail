@@ -145,7 +145,7 @@ deckrail runs two private tmux servers: one owns your sessions, the other draws 
 
 Status comes from the files Claude Code keeps in `~/.claude/sessions`. deckrail only reads them, and sends nothing over the network. That format is undocumented, so a Claude Code update could break the status marks. If that happens, please open an issue.
 
-In **Other windows**, Enter focuses a session in macOS Terminal, Konsole, or kitty.
+In **Other windows**, Enter focuses a session in macOS Terminal, iTerm2, Konsole, or kitty.
 Konsole tab selection needs `busctl`. Raising the Konsole window also needs
 X11 and `xdotool`. On Wayland, deckrail can select the tab and asks you to
 switch to the window.
